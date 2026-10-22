@@ -574,7 +574,7 @@
    horário de Fortaleza) toda vez que este arquivo for editado, ANTES de
    entregar a versão nova. Não precisa tocar em mais nada além desta linha.
    ========================================================================== */
-            const ULTIMA_ATUALIZACAO_FRONTEND = "03/09/2026 10:22";
+            const ULTIMA_ATUALIZACAO_FRONTEND = "22/10/2026 10:08";
 
             async function carregarMarcadorVersao() {
                 const el = document.getElementById("marcadorVersao");
@@ -1163,6 +1163,44 @@
                 return String(nome || "").charAt(0) === ".";
             }
 
+            // Conferência NÃO bloqueante do conteúdo real do arquivo (cabeçalho/estrutura),
+            // só para avisar o aluno cedo se, por exemplo, um .grafcetio não for o JSON
+            // do grafcet.io ou um .pdf não for de fato um PDF. Nunca impede o envio.
+            const AVISOS_FORMATO_ = new WeakMap();
+            function analisarFormatoConteudo_(ext, bytes, textoCompleto) {
+                ext = String(ext || "").toLowerCase();
+                const cab = (n) => String.fromCharCode.apply(null, Array.from(bytes.slice(0, n)));
+                const semBom = (t) => String(t || "").replace(/^\uFEFF/, "");
+                if (ext === "pdf")
+                    return cab(5) === "%PDF-" ? null : "não parece um PDF de verdade (cabeçalho %PDF ausente)";
+                if (ext === "zip" || ext === "xlsx" || ext === "ods")
+                    return cab(2) === "PK" ? null : "não parece um arquivo compactado/planilha válido (assinatura ZIP ausente)";
+                if (["qet", "qet_project", "xml", "smbp"].includes(ext)) {
+                    const ini = semBom(new TextDecoder("utf-8").decode(bytes)).trimStart().charAt(0);
+                    return ini === "<" ? null : "não parece um arquivo XML (esperado começar com '<')";
+                }
+                if (ext === "grafcetio" || ext === "json" || ext === "ipynb") {
+                    if (textoCompleto == null) return null;
+                    let obj;
+                    try { obj = JSON.parse(semBom(textoCompleto)); }
+                    catch (e) { return "o conteúdo não é um JSON válido"; }
+                    if (ext === "grafcetio" && !(obj && Array.isArray(obj.nodes)))
+                        return "o JSON não tem a estrutura do grafcet.io (campo 'nodes' ausente)";
+                    if (ext === "ipynb" && !(obj && Array.isArray(obj.cells)))
+                        return "o JSON não tem a estrutura de um notebook (campo 'cells' ausente)";
+                }
+                return null;
+            }
+            async function verificarFormatoConteudo_(file) {
+                const partes = String(file.name || "").split(".");
+                const ext = partes.length > 1 ? partes.pop().toLowerCase() : "";
+                const precisaTexto = ["grafcetio", "json", "ipynb"].includes(ext);
+                if (precisaTexto && file.size > 25 * 1024 * 1024) return null;
+                const bytes = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+                const texto = precisaTexto ? await file.text() : null;
+                return analisarFormatoConteudo_(ext, bytes, texto);
+            }
+
             function renderUploadSlot(regra) {
                 if (!state.arquivosPorTipo[regra.tipo])
                     state.arquivosPorTipo[regra.tipo] = [];
@@ -1171,7 +1209,11 @@
                         ? Number(regra.max)
                         : Infinity;
                 const min = Number(regra.min || 0);
-                const accept = (regra.extensoes || []).join(",");
+                const accept = (regra.extensoes || [])
+                    .map((x) => String(x).trim())
+                    .filter(Boolean)
+                    .map((x) => (x.charAt(0) === "." ? x : "." + x))
+                    .join(",");
                 const faixa =
                     min === max
                         ? `exatamente ${min}`
@@ -1262,6 +1304,13 @@
                             },
                         );
                         chipsWrap.appendChild(chip);
+                        const aviso = AVISOS_FORMATO_.get(f);
+                        if (aviso) {
+                            chip.title = aviso;
+                            chipsWrap.appendChild(
+                                h(`<div class="desc" style="color:#b26a00; font-size:12px; margin:2px 0 6px;">⚠ ${escapeHtml(f.name)}: ${escapeHtml(aviso)}. Confira se enviou o arquivo certo — o envio não é bloqueado.</div>`),
+                            );
+                        }
                     });
 
                     const count = reaproveitando()
@@ -1326,6 +1375,16 @@
                             );
                         }
                         refresh();
+                        aceitos.forEach((f) => {
+                            verificarFormatoConteudo_(f)
+                                .then((msg) => {
+                                    if (msg) {
+                                        AVISOS_FORMATO_.set(f, msg);
+                                        refresh();
+                                    }
+                                })
+                                .catch(() => {});
+                        });
                     },
                 );
 
